@@ -3,6 +3,7 @@
 
 using Meltype.Keyboard;
 using Meltype.WindowsIme;
+using ImeMode = Meltype.WindowsIme.ImeMode;
 
 namespace Meltype.Tests;
 

@@ -17,7 +17,9 @@ public static class Imm32ImeController
     private const ushort LangJapanese = 0x0411;
     private const uint QueryTimeoutMs = 100;
 
-    public static ImeState GetState(ImeTarget target, Action? afterOpenRead = null)
+    public static ImeState GetState(ImeTarget target) => GetState(target, null);
+
+    internal static ImeState GetState(ImeTarget target, Action? afterOpenRead)
     {
         var hkl = Native.GetKeyboardLayout(target.ThreadId);
         var language = (hkl.ToInt64() & 0xFFFF) == LangJapanese ? InputLanguage.Japanese : InputLanguage.Other;

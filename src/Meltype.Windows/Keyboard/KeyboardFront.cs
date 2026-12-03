@@ -618,16 +618,10 @@ internal sealed class KeyboardFront : IImeEnvironment, IDisposable
                 if (_lastLayout != IntPtr.Zero) Log.Info($"キーボード/IME が切り替わりました (HKL {_lastLayout:X} → {layout:X}, IME: {state})。");
                 _lastLayout = layout;
             }
-            if (state.Mode != WindowsIme.ImeMode.Open || !_state.HandlesInput) return;
-            // ユーザーが IME を ON にし続ける (閉じてもすぐ開く) なら、10 秒に 3 回までにして奪い合わない
-            var now = Environment.TickCount64;
-            if (now - _lastForcedClose > 10000) _forcedCloses = 0;
-            if (_forcedCloses >= 3) return;
-            // IME の状態を問い合わせている間に入力先が変わることがある。前の入力先の判断で IME を閉じない。
-            if (_stale || !_state.HandlesInput || WindowsIme.ImeTarget.FromForeground() != target) return;
-            _forcedCloses++;
-            _lastForcedClose = now;
-            var closed = WindowsIme.Imm32ImeController.TrySetOpen(target, false, null, ImeTimeoutMs);
+            var result = TryAutoCloseSystemIme(state.Mode, target, () => _state.HandlesInput, () => _stale,
+                WindowsIme.ImeTarget.FromForeground, Environment.TickCount64, ref _forcedCloses, ref _lastForcedClose,
+                t => WindowsIme.Imm32ImeController.TrySetOpen(t, false, null, ImeTimeoutMs));
+            if (result is not { } closed) return;
             Log.Warn($"Meltype キーボードの使用中に Windows の IME が ON になっていました ({state}) → {(closed ? "OFF にしました" : "OFF にできませんでした")}。" +
                      (_forcedCloses == 3 ? " (続けて ON になるため、しばらく自動で OFF にしません。IME を使うときは Ctrl+半角/全角 で Meltype を一時停止してください)" : ""));
         }
@@ -639,6 +633,21 @@ internal sealed class KeyboardFront : IImeEnvironment, IDisposable
         {
             Volatile.Write(ref _polling, 0);
         }
+    }
+
+    // 検証用ブランチのみ: 実際の自動 OFF 分岐を呼び出し可能にする。
+    // null = 見送り、false = 試行したが失敗、true = 成功。
+    internal static bool? TryAutoCloseSystemIme(WindowsIme.ImeMode mode, WindowsIme.ImeTarget target,
+        Func<bool> handlesInput, Func<bool> stale, Func<WindowsIme.ImeTarget?> foreground,
+        long now, ref int forcedCloses, ref long lastForcedClose, Func<WindowsIme.ImeTarget, bool> close)
+    {
+        if (mode != WindowsIme.ImeMode.Open || !handlesInput()) return null;
+        if (now - lastForcedClose > 10000) forcedCloses = 0;
+        if (forcedCloses >= 3) return null;
+        if (stale() || !handlesInput() || foreground() != target) return null;
+        forcedCloses++;
+        lastForcedClose = now;
+        return close(target);
     }
 
     /// <summary>

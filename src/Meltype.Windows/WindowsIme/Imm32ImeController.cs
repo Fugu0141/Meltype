@@ -17,7 +17,7 @@ public static class Imm32ImeController
     private const ushort LangJapanese = 0x0411;
     private const uint QueryTimeoutMs = 100;
 
-    public static ImeState GetState(ImeTarget target)
+    public static ImeState GetState(ImeTarget target, Action? afterOpenRead = null)
     {
         var hkl = Native.GetKeyboardLayout(target.ThreadId);
         var language = (hkl.ToInt64() & 0xFFFF) == LangJapanese ? InputLanguage.Japanese : InputLanguage.Other;
@@ -26,6 +26,8 @@ public static class Imm32ImeController
 
         if (!TrySend(imeWindow, IMC_GETOPENSTATUS, IntPtr.Zero, QueryTimeoutMs, out var open))
             return new ImeState(language, ImeMode.Unknown, 0, hkl);
+        // Verification branch: pause between the two actual native queries, only when explicitly armed.
+        if (open != IntPtr.Zero) afterOpenRead?.Invoke();
         if (!TrySend(imeWindow, IMC_GETCONVERSIONMODE, IntPtr.Zero, QueryTimeoutMs, out var conversion))
             return new ImeState(language, ImeMode.Unknown, 0, hkl);
         return new ImeState(language, open != IntPtr.Zero ? ImeMode.Open : ImeMode.Closed, unchecked((int)conversion.ToInt64()), hkl);

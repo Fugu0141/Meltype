@@ -601,7 +601,25 @@ internal sealed class KeyboardFront : IImeEnvironment, IDisposable
         try
         {
             if (ForegroundTracker.IsOwnWindow(Native.GetForegroundWindow()) || WindowsIme.ImeTarget.FromForeground() is not { } target) return;
-            var state = WindowsIme.Imm32ImeController.GetState(target);
+            // Verification branch: one-shot probe; no input text is recorded.
+            var probe = Environment.GetEnvironmentVariable("MELTYPE_IME_PROBE");
+            var traced = false;
+            void Trace(string message)
+            {
+                if (probe is not null)
+                    File.AppendAllText(probe + ".log", $"{DateTimeOffset.Now:O} {message}{Environment.NewLine}");
+            }
+            var state = WindowsIme.Imm32ImeController.GetState(target, () =>
+            {
+                if (string.IsNullOrWhiteSpace(probe) || !File.Exists(probe + ".arm") ||
+                    _stale || !_state.HandlesInput) return;
+                File.Delete(probe + ".arm");
+                traced = true;
+                Trace($"BEGIN old={target} handles={_state.HandlesInput} stale={_stale}; actual GETOPENSTATUS=ON; pause 8000 ms before GETCONVERSIONMODE");
+                Thread.Sleep(8000);
+                Trace($"RESUME current={WindowsIme.ImeTarget.FromForeground()} handles={_state.HandlesInput} stale={_stale}");
+            });
+            if (traced) Trace($"QUERY_RESULT old={target} mode={state.Mode} language={state.Language}");
             SystemImeState = state;
             // 外れているのを見たウィンドウだけ、結び付いたことを知らせる。入力欄の外でも外さないアプリ・ゲーム (Minecraft 26.3 の SDL3 や Unreal など) は、
             // 常に結び付いているので、知らせると、ゲームではずっとチャット欄が開いているとみなして移動のキーまで取ってしまう
@@ -618,16 +636,30 @@ internal sealed class KeyboardFront : IImeEnvironment, IDisposable
                 if (_lastLayout != IntPtr.Zero) Log.Info($"キーボード/IME が切り替わりました (HKL {_lastLayout:X} → {layout:X}, IME: {state})。");
                 _lastLayout = layout;
             }
-            if (state.Mode != WindowsIme.ImeMode.Open || !_state.HandlesInput) return;
+            if (state.Mode != WindowsIme.ImeMode.Open || !_state.HandlesInput)
+            {
+                if (traced) Trace($"SKIP_EXISTING mode={state.Mode} handles={_state.HandlesInput}; no write");
+                return;
+            }
             // ユーザーが IME を ON にし続ける (閉じてもすぐ開く) なら、10 秒に 3 回までにして奪い合わない
             var now = Environment.TickCount64;
             if (now - _lastForcedClose > 10000) _forcedCloses = 0;
-            if (_forcedCloses >= 3) return;
+            if (_forcedCloses >= 3)
+            {
+                if (traced) Trace("SKIP_LIMIT; no write");
+                return;
+            }
             // IME の状態を問い合わせている間に入力先が変わることがある。前の入力先の判断で IME を閉じない。
-            if (_stale || !_state.HandlesInput || WindowsIme.ImeTarget.FromForeground() != target) return;
+            if (_stale || !_state.HandlesInput || WindowsIme.ImeTarget.FromForeground() != target)
+            {
+                if (traced) Trace($"SKIP_NEW_GUARD old={target} current_after_guard={WindowsIme.ImeTarget.FromForeground()} stale_after_guard={_stale} handles_after_guard={_state.HandlesInput} attempts={_forcedCloses}; no write");
+                return;
+            }
+            if (traced) Trace($"WRITE_BEGIN target={target} attempts_before={_forcedCloses}");
             _forcedCloses++;
             _lastForcedClose = now;
             var closed = WindowsIme.Imm32ImeController.TrySetOpen(target, false, null, ImeTimeoutMs);
+            if (traced) Trace($"WRITE_RESULT verified_closed={closed} attempts_after={_forcedCloses}");
             Log.Warn($"Meltype キーボードの使用中に Windows の IME が ON になっていました ({state}) → {(closed ? "OFF にしました" : "OFF にできませんでした")}。" +
                      (_forcedCloses == 3 ? " (続けて ON になるため、しばらく自動で OFF にしません。IME を使うときは Ctrl+半角/全角 で Meltype を一時停止してください)" : ""));
         }
